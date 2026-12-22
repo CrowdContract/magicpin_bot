@@ -15,21 +15,40 @@ def _llm_complete(system: str, user: str, temperature: float = 0.0) -> str:
     provider = os.getenv("LLM_PROVIDER", "openai").lower()
 
     if provider == "gemini":
-        import urllib.request as _req, json as _json
+        import urllib.request as _req, json as _json, time as _time
         api_key = os.getenv("GEMINI_API_KEY", "")
         if not api_key:
             raise ValueError("GEMINI_API_KEY not set in environment / .env file")
         model = os.getenv("LLM_MODEL", "gemini-2.5-flash")
-        full_prompt = f"{system}\n\nIMPORTANT: Return ONLY valid JSON, no markdown, no explanation.\n\n{user}"
+        full_prompt = (
+            f"{system}\n\n"
+            "CRITICAL: Return ONLY a single valid JSON object. "
+            "No markdown fences, no explanation text before or after. "
+            "Start with {{ and end with }}.\n\n"
+            f"{user}"
+        )
         body = _json.dumps({
             "contents": [{"parts": [{"text": full_prompt}]}],
-            "generationConfig": {"temperature": temperature, "maxOutputTokens": 1024}
+            "generationConfig": {
+                "temperature": temperature,
+                "maxOutputTokens": 1024,
+                "responseMimeType": "application/json"  # force JSON output
+            }
         }).encode("utf-8")
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-        req = _req.Request(url, data=body, headers={"Content-Type": "application/json"})
-        resp = _req.urlopen(req, timeout=30)
-        data = _json.loads(resp.read().decode("utf-8"))
-        return data["candidates"][0]["content"]["parts"][0]["text"]
+
+        # Retry up to 3 times on 503 (Gemini transient errors)
+        for attempt in range(3):
+            try:
+                req = _req.Request(url, data=body, headers={"Content-Type": "application/json"})
+                resp = _req.urlopen(req, timeout=30)
+                data = _json.loads(resp.read().decode("utf-8"))
+                return data["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception as e:
+                if attempt < 2 and "503" in str(e):
+                    _time.sleep(2 ** attempt)  # 1s, 2s backoff
+                    continue
+                raise
 
     elif provider == "anthropic":
         import anthropic
