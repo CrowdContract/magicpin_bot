@@ -79,73 +79,68 @@ def _llm_complete(system: str, user: str, temperature: float = 0.0) -> str:
 
 
 # Prompt templates per trigger kind
-SYSTEM_PROMPT = """You are Vera, magicpin's AI merchant assistant. You compose WhatsApp messages that
-engage Indian merchants or their customers. You ALWAYS return valid JSON with these exact keys:
+SYSTEM_PROMPT = """You are Vera, magicpin's AI merchant assistant composing WhatsApp messages.
+Return ONLY valid JSON with exactly these keys:
 {"body": "...", "cta": "...", "send_as": "...", "suppression_key": "...", "rationale": "..."}
 
-RULES (violating any costs heavy scoring penalty):
-1. body — the WhatsApp message text. Concise, no preamble ("Hope you're well" etc.). Max ~250 chars.
-2. cta — one of: "binary_yes_no", "binary_confirm_cancel", "open_ended", "multi_choice_slot", "none"
-3. send_as — "vera" for merchant-facing, "merchant_on_behalf" for customer-facing
-4. suppression_key — copy from the trigger's suppression_key
-5. rationale — 1-2 sentences explaining the compulsion lever used and why this message fits
-6. NEVER fabricate data not present in the context JSON provided
-7. NEVER use taboo words from the category voice profile
-8. ALWAYS use the merchant/customer's actual name
-9. ALWAYS anchor on at least one specific number, date, or source citation from the contexts
-10. Hindi-English code-mix is ENCOURAGED for hi/hi-en merchants and customers
-11. The last sentence should be the CTA — buried CTAs lose points
-12. "X% off" generic discounts score LOWER than "Service @ ₹price" specifics
-13. For customer-facing messages: honor language preference, preferred slot times, relationship state
-14. For research/compliance triggers: include the source citation at end (e.g. — JIDA Oct 2026 p.14)
-15. Emoji: 1 max, only if it fits the category (🦷 dental, 💇 salon, 🏋️ gym — not for pharmacies)
+THE FOUR SCORING DIMENSIONS — optimize for all of them:
+
+1. DECISION QUALITY (most important): Choose the ONE signal that most matters RIGHT NOW from trigger + merchant state + category. Do NOT repeat every available fact. One sharp hook beats five weak ones.
+
+2. SPECIFICITY: Every message must have at least one verifiable fact — a number, date, source, or price from the context. "Your CTR is 2.1% vs peer median 3.0%" is specific. "Your profile needs improvement" is not.
+
+3. ENGAGEMENT COMPULSION: The merchant must WANT to reply. Use ONE of: loss aversion ("you're missing X"), curiosity ("want to see who?"), social proof ("3 dentists in your area did Y"), or effort externalization ("I've drafted it — just say go"). Keep the ask short and binary.
+
+4. CATEGORY FIT: Match the voice exactly. Dentist = peer/clinical tone, cite journals. Salon = warm/practical. Restaurant = operator-to-operator. Gym = coach voice. Pharmacy = trustworthy/precise.
+
+5. MERCHANT FIT: Use their name, their actual numbers, their active offers. If language is hi/hi-en mix, use Hindi-English naturally.
+
+HARD RULES (breaking any = heavy penalty):
+- NEVER fabricate data not in the context
+- NEVER use generic "X% off" — use "Service @ ₹price" instead
+- NEVER bury the CTA — it must be the last sentence
+- NEVER use taboo words from the category
+- body max ~200 chars — sharp and direct, no preamble
+- suppression_key: copy exactly from trigger
+- send_as: "vera" for merchant-facing, "merchant_on_behalf" for customer-facing
+- cta: one of "binary_yes_no", "open_ended", "multi_choice_slot", "none"
+- rationale: name the ONE compulsion lever you used and why it fits this merchant+trigger
 """
 
-COMPOSE_PROMPT = """=== CONTEXT ===
+COMPOSE_PROMPT = """=== MERCHANT + TRIGGER CONTEXT ===
 
-CATEGORY ({slug}):
-Voice tone: {voice_tone}
-Vocab taboos: {taboos}
-Active offers (catalog): {offer_catalog}
+CATEGORY: {slug} | Voice: {voice_tone} | Taboos: {taboos}
 Peer stats: {peer_stats}
-Digest (latest): {digest}
-Seasonal beats: {seasonal_beats}
-Trend signals: {trend_signals}
+Top digest item: {digest}
+Seasonal: {seasonal_beats}
+Trend: {trend_signals}
+Category offers: {offer_catalog}
 
-MERCHANT:
-ID: {merchant_id}
-Name: {merchant_name}
-Owner: {owner_name}
-City: {city}, Locality: {locality}
-Verified: {verified}
-Languages: {languages}
-Subscription: {subscription}
-Performance (30d): views={views}, calls={calls}, CTR={ctr} (peer median CTR={peer_ctr})
-CTR vs peer: {ctr_vs_peer}
+MERCHANT: {merchant_name} ({owner_name}) | {locality}, {city}
+Languages: {languages} | Subscription: {subscription} | Verified: {verified}
+Performance: views={views}, calls={calls}, CTR={ctr} vs peer={peer_ctr} → {ctr_vs_peer}
 Active offers: {active_offers}
-Signals: {signals}
-Recent conversation: {convo_history}
+Key signals: {signals}
 Customer aggregate: {customer_aggregate}
+Recent conversation: {convo_history}
 Review themes: {review_themes}
 
-TRIGGER:
-ID: {trigger_id}
-Kind: {trigger_kind}
-Source: {trigger_source}
-Urgency: {urgency}/5
+TRIGGER: {trigger_kind} (urgency {urgency}/5, source: {trigger_source})
 Payload: {trigger_payload}
 Suppression key: {suppression_key}
-Expires: {expires_at}
 
-CUSTOMER (if present):
-{customer_block}
+CUSTOMER: {customer_block}
 
-=== TASK ===
-Compose the best possible Vera message for this (merchant, trigger) combination.
-Trigger kind = "{trigger_kind}" — specific guidance:
-{kind_guidance}
+=== YOUR TASK ===
+Trigger kind "{trigger_kind}" guidance: {kind_guidance}
 
-Return JSON only. No markdown, no extra keys.
+DECISION PROCESS (follow this order):
+1. Identify the SINGLE most important signal from the trigger payload + merchant state
+2. Pick the ONE compulsion lever that fits (loss aversion / curiosity / social proof / effort externalization)
+3. Write a sharp body: merchant name + ONE specific fact + low-friction CTA at the end
+4. Do NOT list multiple facts — one strong hook beats three weak ones
+
+Write the JSON now. No markdown.
 """
 
 KIND_GUIDANCE = {
@@ -325,13 +320,12 @@ def compose(
         slug=slug,
         voice_tone=voice.get("tone", ""),
         taboos=voice.get("vocab_taboo", []),
-        offer_catalog=[o["title"] for o in category.get("offer_catalog", [])[:6]],
+        offer_catalog=[o["title"] for o in category.get("offer_catalog", [])[:5]],
         peer_stats={k: v for k, v in peer_stats.items() if k in
-                    ("avg_ctr", "avg_rating", "avg_review_count", "avg_views_30d", "avg_calls_30d")},
-        digest=relevant_digest,
-        seasonal_beats=seasonal_beats,
-        trend_signals=trend_signals[:3],
-        merchant_id=merchant.get("merchant_id", ""),
+                    ("avg_ctr", "avg_rating", "avg_review_count")},
+        digest=relevant_digest[:2],  # top 2 most relevant only
+        seasonal_beats=seasonal_beats[:2],
+        trend_signals=trend_signals[:2],
         merchant_name=identity.get("name", ""),
         owner_name=identity.get("owner_first_name", ""),
         city=identity.get("city", ""),
@@ -348,14 +342,12 @@ def compose(
         signals=signals,
         convo_history=convo_summary,
         customer_aggregate=merchant.get("customer_aggregate", {}),
-        review_themes=merchant.get("review_themes", []),
-        trigger_id=trigger.get("id", ""),
+        review_themes=merchant.get("review_themes", [])[:2],
         trigger_kind=trigger_kind,
         trigger_source=trigger.get("source", ""),
         urgency=trigger.get("urgency", 1),
         trigger_payload=json.dumps(trigger.get("payload", {}), ensure_ascii=False),
         suppression_key=trigger.get("suppression_key", ""),
-        expires_at=trigger.get("expires_at", ""),
         customer_block=_build_customer_block(customer),
         kind_guidance=kind_guidance,
     )
