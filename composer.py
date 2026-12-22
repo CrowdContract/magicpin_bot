@@ -14,7 +14,24 @@ from typing import Optional
 def _llm_complete(system: str, user: str, temperature: float = 0.0) -> str:
     provider = os.getenv("LLM_PROVIDER", "openai").lower()
 
-    if provider == "anthropic":
+    if provider == "gemini":
+        import urllib.request as _req, json as _json
+        api_key = os.getenv("GEMINI_API_KEY", "")
+        if not api_key:
+            raise ValueError("GEMINI_API_KEY not set in environment / .env file")
+        model = os.getenv("LLM_MODEL", "gemini-2.5-flash")
+        full_prompt = f"{system}\n\nIMPORTANT: Return ONLY valid JSON, no markdown, no explanation.\n\n{user}"
+        body = _json.dumps({
+            "contents": [{"parts": [{"text": full_prompt}]}],
+            "generationConfig": {"temperature": temperature, "maxOutputTokens": 1024}
+        }).encode("utf-8")
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+        req = _req.Request(url, data=body, headers={"Content-Type": "application/json"})
+        resp = _req.urlopen(req, timeout=30)
+        data = _json.loads(resp.read().decode("utf-8"))
+        return data["candidates"][0]["content"]["parts"][0]["text"]
+
+    elif provider == "anthropic":
         import anthropic
         client = anthropic.Anthropic(api_key=os.getenv("ANTHROPIC_API_KEY", ""))
         model = os.getenv("LLM_MODEL", "claude-3-5-sonnet-20241022")
